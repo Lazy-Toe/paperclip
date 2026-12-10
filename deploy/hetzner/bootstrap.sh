@@ -126,7 +126,7 @@ cat <<EOF
 Bootstrap done. Next steps:
   1. Edit ${INSTALL_DIR}/.env:
        PAPERCLIP_PUBLIC_URL=https://${TS_NAME:-<this-host>.<tailnet>.ts.net}
-       uncomment ANTHROPIC_API_KEY=... (or CLAUDE_CODE_OAUTH_TOKEN)
+       CLAUDE_CODE_OAUTH_TOKEN=...  (from 'claude setup-token' on your own computer)
   2. cd ${INSTALL_DIR} && docker compose up -d
   3. tailscale serve --bg --https=443 http://127.0.0.1:3100
   4. Open the URL above, create your account, choose "Claim this instance".

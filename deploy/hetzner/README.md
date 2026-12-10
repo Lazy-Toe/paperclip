@@ -17,7 +17,14 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
 
 1. Hetzner Cloud -tili ja SSH-avain (`ssh-keygen -t ed25519`).
 2. Tailscale-tili ja Tailscale-sovellus omalla koneella ja puhelimella.
-3. Claude-tunniste agenteille: API-avain (suositus) tai `claude setup-token` -tunniste.
+3. Claude-tilaus (Pro tai Max) ja Claude Code omalla koneella. Agentit käyttävät tilauksen
+   kiintiötä tunnisteella, jonka teet omalla koneellasi:
+
+   ```sh
+   claude setup-token   # avaa selaimen, hyväksy, kopioi tulostettu tunniste
+   ```
+
+   Tunniste on voimassa vuoden. Laita kalenteriin muistutus uusia se ennen vanhenemista.
 
 ## Asennus
 
@@ -40,7 +47,7 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
 
    ```sh
    cd /opt/paperclip
-   nano .env   # PAPERCLIP_PUBLIC_URL ja yksi Claude-tunniste
+   nano .env   # PAPERCLIP_PUBLIC_URL ja CLAUDE_CODE_OAUTH_TOKEN
    ```
 
    Ota Tailscalen hallintapaneelista käyttöön **MagicDNS** ja **HTTPS Certificates**,
@@ -75,6 +82,17 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
   ```
 
 - **Lokit:** `docker compose logs -f server`.
+
+## Tilauksesta API-avaimeen
+
+Tilauksella on käyttörajat, ja agentit pysähtyvät, kun kiintiö täyttyy. Tilauksen
+käyttö jatkuvasti ajaville autonomisille agenteille voi myös olla ristiriidassa
+Anthropicin kuluttajaehtojen kanssa, joten tarkista ehdot. Kun siirryt käyttöperusteiseen
+laskutukseen, poista kommentti `ANTHROPIC_API_KEY`-riviltä `.env`:ssä, lisää avain ja
+aja `docker compose up -d`. API-avain ohittaa tilaustunnisteen automaattisesti.
+
+Tunnisteen uusiminen: aja `claude setup-token` uudelleen omalla koneellasi, vaihda arvo
+`.env`:iin ja aja `docker compose up -d`.
 
 ## Julkinen osoite myöhemmin
 

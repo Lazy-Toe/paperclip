@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# One-time setup of a fresh Ubuntu 24.04 server for Paperclip.
+#
+# Run as root on the new server, from a checkout of this directory:
+#   sudo ./bootstrap.sh
+#
+# What it does (idempotent, safe to re-run):
+#   1. Security updates + unattended-upgrades
+#   2. Firewall: only SSH open (the app is never exposed publicly)
+#   3. SSH: key-only login
+#   4. Docker Engine + compose plugin (official apt repo)
+#   5. Tailscale, then `tailscale up` (uses $TS_AUTHKEY when set, otherwise
+#      prints a login URL you open once)
+#   6. Installs this directory to /opt/paperclip and a nightly backup timer
+#
+# It does NOT start Paperclip: fill /opt/paperclip/.env first (see README.md).
+set -euo pipefail
+
+INSTALL_DIR=/opt/paperclip
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run as root (sudo ./bootstrap.sh)" >&2
+  exit 1
+fi
+
+log() { printf '\n==> %s\n' "$*"; }
+
+log "System updates"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get upgrade -y
+apt-get install -y --no-install-recommends ca-certificates curl gnupg ufw unattended-upgrades openssl
+dpkg-reconfigure -f noninteractive unattended-upgrades
+
+log "Firewall: allow SSH only"
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow OpenSSH
+ufw --force enable
+
+log "SSH: disable password login"
+install -d -m 755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/10-paperclip-hardening.conf <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+systemctl reload ssh || systemctl reload sshd || true
+
+log "Docker Engine"
+if ! command -v docker >/dev/null 2>&1; then
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update -y
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+fi
+systemctl enable --now docker
+
+log "Tailscale"
+if ! command -v tailscale >/dev/null 2>&1; then
+  curl -fsSL https://tailscale.com/install.sh | sh
+fi
+if ! tailscale status >/dev/null 2>&1; then
+  if [ -n "${TS_AUTHKEY:-}" ]; then
+    tailscale up --hostname=paperclip --authkey="${TS_AUTHKEY}"
+  elif [ -t 0 ]; then
+    echo "Open the URL below in your browser to add this server to your tailnet:"
+    tailscale up --hostname=paperclip
+  else
+    echo "No TTY and no TS_AUTHKEY: skipping login. Run 'sudo tailscale up --hostname=paperclip' over SSH."
+  fi
+fi
+
+log "Install files to ${INSTALL_DIR}"
+install -d -m 750 "${INSTALL_DIR}" "${INSTALL_DIR}/backups"
+for f in compose.yml backup.sh update.sh README.md .env.example; do
+  install -m 640 "${SRC_DIR}/${f}" "${INSTALL_DIR}/${f}"
+done
+chmod 750 "${INSTALL_DIR}/backup.sh" "${INSTALL_DIR}/update.sh"
+
+if [ ! -f "${INSTALL_DIR}/.env" ]; then
+  # Pre-fill generated secrets; the operator adds the remaining values.
+  sed \
+    -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
+    -e "s|^BETTER_AUTH_SECRET=.*|BETTER_AUTH_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^PAPERCLIP_TOOL_ACTION_SIGNING_SECRET=.*|PAPERCLIP_TOOL_ACTION_SIGNING_SECRET=$(openssl rand -hex 32)|" \
+    "${SRC_DIR}/.env.example" > "${INSTALL_DIR}/.env"
+  chmod 600 "${INSTALL_DIR}/.env"
+  echo "Created ${INSTALL_DIR}/.env with generated secrets."
+fi
+
+log "Nightly backup timer (03:30)"
+cat > /etc/systemd/system/paperclip-backup.service <<EOF
+[Unit]
+Description=Paperclip database and secrets backup
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=${INSTALL_DIR}/backup.sh
+EOF
+cat > /etc/systemd/system/paperclip-backup.timer <<'EOF'
+[Unit]
+Description=Nightly Paperclip backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now paperclip-backup.timer
+
+TS_NAME="$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -n1 || true)"
+cat <<EOF
+
+Bootstrap done. Next steps:
+  1. Edit ${INSTALL_DIR}/.env:
+       PAPERCLIP_PUBLIC_URL=https://${TS_NAME:-<this-host>.<tailnet>.ts.net}
+       uncomment ANTHROPIC_API_KEY=... (or CLAUDE_CODE_OAUTH_TOKEN)
+  2. cd ${INSTALL_DIR} && docker compose up -d
+  3. tailscale serve --bg --https=443 http://127.0.0.1:3100
+  4. Open the URL above, create your account, choose "Claim this instance".
+EOF

@@ -1,0 +1,64 @@
+# Paperclip + PostgreSQL on a single VPS, reachable only through Tailscale.
+#
+# - The app port is published on 127.0.0.1 only. `tailscale serve` on the host
+#   terminates HTTPS on the tailnet and proxies to it (see README.md).
+# - PostgreSQL has no published port at all.
+# - The image is pinned by digest; bump it with ./update.sh, never use a
+#   moving tag in production.
+#
+# Usage (from this directory, with .env filled in):
+#   docker compose up -d
+
+name: paperclip
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: paperclip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: paperclip
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paperclip -d paperclip"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  server:
+    image: ${PAPERCLIP_IMAGE:?PAPERCLIP_IMAGE must be set in .env}
+    restart: unless-stopped
+    # tini is PID 1 inside the image; pids_limit is the backstop if agent
+    # processes ever leak (same reasoning as docker/docker-compose.yml).
+    pids_limit: 2048
+    ports:
+      - "127.0.0.1:3100:3100"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://paperclip:${POSTGRES_PASSWORD}@db:5432/paperclip
+      HOST: 0.0.0.0
+      PORT: "3100"
+      SERVE_UI: "true"
+      PAPERCLIP_HOME: /paperclip
+      PAPERCLIP_PUBLIC_URL: ${PAPERCLIP_PUBLIC_URL:?PAPERCLIP_PUBLIC_URL must be set in .env}
+      PAPERCLIP_DEPLOYMENT_MODE: authenticated
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: private
+      PAPERCLIP_MIGRATION_AUTO_APPLY: "true"
+    volumes:
+      - paperclip-data:/paperclip
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3100/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  paperclip-data:

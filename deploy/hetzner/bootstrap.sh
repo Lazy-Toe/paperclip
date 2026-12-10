@@ -9,7 +9,8 @@
 #   2. Firewall: only SSH open (the app is never exposed publicly)
 #   3. SSH: key-only login
 #   4. Docker Engine + compose plugin (official apt repo)
-#   5. Tailscale, then `tailscale up` (prints a login URL you open once)
+#   5. Tailscale, then `tailscale up` (uses $TS_AUTHKEY when set, otherwise
+#      prints a login URL you open once)
 #   6. Installs this directory to /opt/paperclip and a nightly backup timer
 #
 # It does NOT start Paperclip: fill /opt/paperclip/.env first (see README.md).
@@ -66,8 +67,14 @@ if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh
 fi
 if ! tailscale status >/dev/null 2>&1; then
-  echo "Open the URL below in your browser to add this server to your tailnet:"
-  tailscale up --hostname=paperclip
+  if [ -n "${TS_AUTHKEY:-}" ]; then
+    tailscale up --hostname=paperclip --authkey="${TS_AUTHKEY}"
+  elif [ -t 0 ]; then
+    echo "Open the URL below in your browser to add this server to your tailnet:"
+    tailscale up --hostname=paperclip
+  else
+    echo "No TTY and no TS_AUTHKEY: skipping login. Run 'sudo tailscale up --hostname=paperclip' over SSH."
+  fi
 fi
 
 log "Install files to ${INSTALL_DIR}"

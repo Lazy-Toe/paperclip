@@ -10,6 +10,7 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
 | `.env.example` | Pohja palvelimen `.env`-tiedostolle |
 | `bootstrap.sh` | Kertaluonteinen palvelimen asennus: päivitykset, palomuuri, SSH-kovennus, Docker, Tailscale, varmuuskopioajastin |
 | `backup.sh` | `pg_dump` + salaisuuksien master key, config ja liitetiedostot, säilytys 14 päivää |
+| `cloud-init.yaml` | Hetznerin "Cloud config" -kenttään liitettävä user data, joka ajaa `bootstrap.sh`:n ensimmäisellä käynnistyksellä |
 | `update.sh` | Varmuuskopio, uusi upstream-digest `.env`:iin, pull ja uudelleenkäynnistys |
 
 ## Ennen aloitusta
@@ -22,7 +23,10 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
 
 1. Luo Hetznerissä palvelin: **CX33**, sijainti **Helsinki**, image **Ubuntu 24.04**,
    oma SSH-avain, **Backups** päälle.
-2. Kirjaudu ja hae tämä kansio:
+   Nopein tapa: liitä `cloud-init.yaml` kenttään **Cloud config**. Palvelin ajaa silloin
+   vaiheen 2 itse (loki: `/var/log/paperclip-bootstrap.log`). Jos liität mukaan Tailscale
+   auth keyn, myös Tailscale-kirjautuminen hoituu; muuten aja SSH:lla `tailscale up --hostname=paperclip`.
+2. Ilman cloud-initiä: kirjaudu ja hae tämä kansio:
 
    ```sh
    ssh root@<palvelimen-ip>

@@ -1,0 +1,17 @@
+#cloud-config
+# Paste into Hetzner Console > Create Server > "Cloud config" (user data).
+# The server then installs itself on first boot; follow progress with
+#   ssh root@<ip> tail -f /var/log/paperclip-bootstrap.log
+#
+# Optional: replace TS_AUTHKEY_HERE with a one-time Tailscale auth key
+# (Tailscale admin > Settings > Keys > Generate auth key, not reusable,
+# expires in 1 day). Leave it as is to log in to Tailscale manually later.
+package_update: true
+packages:
+  - git
+runcmd:
+  - git clone --depth 1 --branch master https://github.com/Lazy-Toe/paperclip.git /root/paperclip-src
+  - >-
+    bash -c 'k="TS_AUTHKEY_HERE"; [ "$k" = "TS_AUTHKEY_HERE" ] && k="";
+    TS_AUTHKEY="$k" /root/paperclip-src/deploy/hetzner/bootstrap.sh
+    > /var/log/paperclip-bootstrap.log 2>&1 < /dev/null'

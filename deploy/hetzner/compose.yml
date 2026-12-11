@@ -1,4 +1,4 @@
-# Paperclip + PostgreSQL on a single VPS, reachable only through Tailscale.
+# Paperclip + PostgreSQL 18 on a single VPS, reachable only through Tailscale.
 #
 # - The app port is published on 127.0.0.1 only. `tailscale serve` on the host
 #   terminates HTTPS on the tailnet and proxies to it (see README.md).
@@ -13,8 +13,24 @@ name: paperclip
 
 services:
   db:
-    image: postgres:17-alpine
+    # Postgres 18 matches the embedded Postgres of a local Paperclip install,
+    # so a local backup restores here without a version downgrade.
+    image: postgres:18-alpine
     restart: unless-stopped
+    # Sized for a 4 GB server (CX23). Raise shared_buffers and
+    # effective_cache_size after rescaling to a bigger type.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=50
     environment:
       POSTGRES_USER: paperclip
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
@@ -24,8 +40,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+    shm_size: 256mb
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18+ images keep data under /var/lib/postgresql/<major>/docker.
+      - pgdata:/var/lib/postgresql
 
   server:
     image: ${PAPERCLIP_IMAGE:?PAPERCLIP_IMAGE must be set in .env}

@@ -1,32 +1,47 @@
 # Paperclip Hetzner-palvelimelle (Tailscale-yksityinen)
 
-Yksi Ubuntu 24.04 -palvelin, jossa Paperclip ja PostgreSQL 17 pyörivät Docker
+Yksi Ubuntu 24.04 -palvelin, jossa Paperclip ja PostgreSQL 18 pyörivät Docker
 Composella. Sovellus ei näy julkiseen internetiin: siihen päästään vain
 Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
 
 | Tiedosto | Tehtävä |
 | --- | --- |
-| `compose.yml` | Paperclip (upstream-image digestiin lukittuna) + Postgres, portti vain 127.0.0.1:een |
+| `compose.yml` | Paperclip (upstream-image digestiin lukittuna) + Postgres 18 viritettynä 4 Gt:n palvelimelle, portti vain 127.0.0.1:een |
 | `.env.example` | Pohja palvelimen `.env`-tiedostolle |
-| `bootstrap.sh` | Kertaluonteinen palvelimen asennus: päivitykset, palomuuri, SSH-kovennus, Docker, Tailscale, varmuuskopioajastin |
-| `backup.sh` | `pg_dump` + salaisuuksien master key, config ja liitetiedostot, säilytys 14 päivää |
+| `bootstrap.sh` | Kertaluonteinen palvelimen asennus: päivitykset, 4 Gt swap, palomuuri, SSH-kovennus, Docker, Tailscale, varmuuskopioajastin |
 | `cloud-init.yaml` | Hetznerin "Cloud config" -kenttään liitettävä user data, joka ajaa `bootstrap.sh`:n ensimmäisellä käynnistyksellä |
+| `backup.sh` | `pg_dump` + salaisuuksien master key, config ja liitetiedostot, säilytys 14 päivää |
 | `update.sh` | Varmuuskopio, uusi upstream-digest `.env`:iin, pull ja uudelleenkäynnistys |
+
+## Palvelinkoko
+
+Oletus on pienin x86-malli **CX23** (2 vCPU, 4 Gt RAM, 40 Gt NVMe) Helsingissä,
+5,99 €/kk (Hetznerin hinnasto 12/2026, ilman ALV:tä). Se riittää Paperclipille,
+Postgresille ja 1–2 samanaikaiselle agenttiajolle; swap pehmentää muistipiikit.
+
+- **Jos CX23 ei ole tilattavissa** (Hetzner on rajoittanut Cost-Optimized-mallien saatavuutta),
+  valitse **CPX22** (2 vCPU, 4 Gt, 80 Gt), Helsingissä 16,99 €/kk. Paketti toimii sellaisenaan.
+- **Isompaan malliin skaalaus:** Hetzner Console > palvelin > **Rescale** > esim. CX33 (8 Gt).
+  Valitse "CPU and RAM only", niin levy ei kasva ja paluu pienempään onnistuu.
+  Palvelin sammuu noin minuutiksi. Nosta sen jälkeen `compose.yml`:n `shared_buffers`
+  (esim. 1GB) ja `effective_cache_size` (esim. 4GB) ja aja `docker compose up -d`.
+- **Merkki skaalaustarpeesta:** `free -h` näyttää swapin jatkuvasti käytössä, tai agenttiajot
+  hidastuvat, kun useampi pyörii kerralla.
 
 ## Ennen aloitusta
 
 1. Hetzner Cloud -tili ja SSH-avain (`ssh-keygen -t ed25519`).
 2. Tailscale-tili ja Tailscale-sovellus omalla koneella ja puhelimella.
-3. Claude-tunniste agenteille: API-avain (suositus) tai `claude setup-token` -tunniste.
+3. Claude API -avain (platform.claude.com) ja saldoa tilillä.
 
 ## Asennus
 
-1. Luo Hetznerissä palvelin: **CX33**, sijainti **Helsinki**, image **Ubuntu 24.04**,
-   oma SSH-avain, **Backups** päälle.
-   Nopein tapa: liitä `cloud-init.yaml` kenttään **Cloud config**. Palvelin ajaa silloin
-   vaiheen 2 itse (loki: `/var/log/paperclip-bootstrap.log`). Jos liität mukaan Tailscale
-   auth keyn, myös Tailscale-kirjautuminen hoituu; muuten aja SSH:lla `tailscale up --hostname=paperclip`.
-2. Ilman cloud-initiä: kirjaudu ja hae tämä kansio:
+1. Luo Hetznerissä palvelin: **CX23** (tai CPX22), sijainti **Helsinki**, image **Ubuntu 24.04**,
+   oma SSH-avain, **Backups** päälle (+20 % hintaan).
+   Liitä `cloud-init.yaml` kenttään **Cloud config**. Palvelin ajaa silloin vaiheen 2 itse
+   (loki: `/var/log/paperclip-bootstrap.log`). Jos liität mukaan Tailscale auth keyn, myös
+   Tailscale-kirjautuminen hoituu; muuten aja SSH:lla `tailscale up --hostname=paperclip`.
+2. Ilman cloud-initiä: kirjaudu ja aja asennus käsin:
 
    ```sh
    ssh root@<palvelimen-ip>
@@ -35,17 +50,16 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
    ./bootstrap.sh
    ```
 
-   `tailscale up` tulostaa kirjautumisosoitteen. Avaa se selaimessa ja hyväksy palvelin tailnetiin.
 3. Täydennä `.env` (salaisuudet on jo generoitu):
 
    ```sh
    cd /opt/paperclip
-   nano .env   # PAPERCLIP_PUBLIC_URL ja yksi Claude-tunniste
+   nano .env   # PAPERCLIP_PUBLIC_URL ja ANTHROPIC_API_KEY
    ```
 
-   Ota Tailscalen hallintapaneelista käyttöön **MagicDNS** ja **HTTPS Certificates**,
-   jotta `ts.net`-osoite ja varmenne toimivat.
-4. Käynnistä ja julkaise tailnetiin:
+   Ota Tailscalen hallintapaneelista käyttöön **MagicDNS** ja **HTTPS Certificates**.
+4. Jos siirrät paikallisen Paperclipin datan, tee se nyt (ks. alla) ennen ensimmäistä käynnistystä.
+5. Käynnistä ja julkaise tailnetiin:
 
    ```sh
    docker compose up -d
@@ -54,8 +68,47 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
    tailscale serve --bg --https=443 http://127.0.0.1:3100
    ```
 
-5. Avaa `PAPERCLIP_PUBLIC_URL` selaimessa, luo tili ja valitse **Claim this instance**.
-6. Luo yritys ja ensimmäinen agentti. Aseta agentille budjettiraja ennen ensimmäistä ajoa.
+6. Avaa `PAPERCLIP_PUBLIC_URL`, luo tili ja valitse **Claim this instance**.
+   Siirretyllä datalla claim tehdään lokissa näkyvällä kertalinkillä (ks. alla).
+7. Aseta jokaiselle agentille kuukausibudjetti ennen ensimmäistä ajoa.
+
+## Paikallisen Paperclipin siirto palvelimelle
+
+Siirretään tietokanta, salaisuuksien master key ja liitetiedostot. Paikallista
+`config.json`:ia ei siirretä: palvelin käyttää omaansa.
+
+**Omalla koneella** (paikallinen Paperclip käynnissä, agentit pysäytettyinä):
+
+```sh
+npx paperclipai db:backup --dir ~/paperclip-siirto        # tulostaa .sql.gz-tiedoston polun
+tar -C ~/.paperclip -czf ~/paperclip-siirto/files.tar.gz \
+  instances/default/secrets instances/default/data/storage
+ssh root@paperclip mkdir -p /opt/paperclip/migrate
+scp ~/paperclip-siirto/* root@paperclip:/opt/paperclip/migrate/
+```
+
+**Palvelimella** (vaihe 4, ennen kuin `server` on koskaan käynnistynyt):
+
+```sh
+cd /opt/paperclip
+docker compose up -d db
+gunzip -c migrate/paperclip-*.sql.gz \
+  | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U paperclip -d paperclip
+docker compose create server
+mkdir -p migrate/files && tar -C migrate/files -xzf migrate/files.tar.gz
+docker compose cp migrate/files/instances server:/paperclip/
+docker compose up -d
+docker compose logs server | grep board-claim     # kertalinkki adminin claimiin
+```
+
+Loki näyttää linkin muodossa `http://localhost:3100/board-claim/...`. Vaihda alkuosa
+`PAPERCLIP_PUBLIC_URL`:ksi ja avaa linkki kirjautuneena: se siirtää paikallisen
+"local-board"-adminin oikeudet tilillesi. Tarkista sen jälkeen agenttien työhakemistot
+ja adapterit: koneesi polut (esim. `/Users/...`) eivät ole palvelimella, ja agentit
+tarvitsevat API-avaimen palvelimen `.env`:stä tai Secrets-sidonnoista.
+
+Jos tuonti epäonnistuu, aloita puhtaalta pöydältä: `docker compose down -v` poistaa
+palvelimen tietokannan ja datan, minkä jälkeen siirron voi ajaa uudelleen.
 
 ## Ylläpito
 
@@ -64,8 +117,8 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
   ja aja `docker compose up -d`.
 - **Varmuuskopiot:** ajastin `paperclip-backup.timer` ajaa `backup.sh`:n joka yö klo 03.30 UTC.
   Tarkista: `systemctl list-timers paperclip-backup.timer` ja `ls -lh /opt/paperclip/backups`.
-  `files-*.tar.gz` sisältää salaisuuksien master keyn: ilman sitä tallennetut salaisuudet ovat
-  menetetty. Kopioi varmuuskopiot säännöllisesti myös palvelimen ulkopuolelle.
+  `files-*.tar.gz` sisältää salaisuuksien master keyn: ilman sitä tallennetut salaisuudet
+  menetetään. Kopioi varmuuskopiot säännöllisesti myös palvelimen ulkopuolelle.
 - **Palautus:**
 
   ```sh
@@ -74,7 +127,15 @@ Tailscalen kautta osoitteella `https://paperclip.<tailnet>.ts.net`.
   docker compose restart server
   ```
 
-- **Lokit:** `docker compose logs -f server`.
+- **Lokit:** `docker compose logs -f server`. **Muisti:** `free -h`, `docker stats`.
+
+## API-avain vai tilaus
+
+Oletus on `ANTHROPIC_API_KEY`: käyttöperusteinen laskutus on Anthropicin ehtojen mukainen
+reitti automaattisille agenteille. Vaihtoehto on Pro/Max-tilauksen tunniste
+(`claude setup-token` omalla koneella, voimassa vuoden) riville `CLAUDE_CODE_OAUTH_TOKEN`.
+Se on käytössä vain, kun `ANTHROPIC_API_KEY` puuttuu. Tilauksella on käyttörajat, ja
+jatkuvasti ajavat agentit voivat olla ristiriidassa kuluttajaehtojen kanssa.
 
 ## Julkinen osoite myöhemmin
 

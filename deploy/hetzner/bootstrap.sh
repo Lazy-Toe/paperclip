@@ -5,7 +5,7 @@
 #   sudo ./bootstrap.sh
 #
 # What it does (idempotent, safe to re-run):
-#   1. Security updates + unattended-upgrades
+#   1. Security updates + unattended-upgrades, 4 GB swap
 #   2. Firewall: only SSH open (the app is never exposed publicly)
 #   3. SSH: key-only login
 #   4. Docker Engine + compose plugin (official apt repo)
@@ -32,6 +32,17 @@ apt-get update -y
 apt-get upgrade -y
 apt-get install -y --no-install-recommends ca-certificates curl gnupg ufw unattended-upgrades openssl
 dpkg-reconfigure -f noninteractive unattended-upgrades
+
+log "Swap (4 GB) for small servers"
+if ! swapon --show=NAME --noheadings | grep -q .; then
+  fallocate -l 4G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+echo 'vm.swappiness=10' > /etc/sysctl.d/90-paperclip-swap.conf
+sysctl -q -p /etc/sysctl.d/90-paperclip-swap.conf
 
 log "Firewall: allow SSH only"
 ufw default deny incoming
@@ -126,7 +137,7 @@ cat <<EOF
 Bootstrap done. Next steps:
   1. Edit ${INSTALL_DIR}/.env:
        PAPERCLIP_PUBLIC_URL=https://${TS_NAME:-<this-host>.<tailnet>.ts.net}
-       CLAUDE_CODE_OAUTH_TOKEN=...  (from 'claude setup-token' on your own computer)
+       ANTHROPIC_API_KEY=sk-ant-...
   2. cd ${INSTALL_DIR} && docker compose up -d
   3. tailscale serve --bg --https=443 http://127.0.0.1:3100
   4. Open the URL above, create your account, choose "Claim this instance".

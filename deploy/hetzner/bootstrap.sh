@@ -94,6 +94,11 @@ for f in compose.yml backup.sh update.sh README.md .env.example; do
   install -m 640 "${SRC_DIR}/${f}" "${INSTALL_DIR}/${f}"
 done
 chmod 750 "${INSTALL_DIR}/backup.sh" "${INSTALL_DIR}/update.sh"
+# Optional DCC MCP server (compose profile "dcc"): source only, secrets stay in dcc-mcp.env.
+install -d -m 750 "${INSTALL_DIR}/dcc-mcp"
+for f in Dockerfile .dockerignore package.json package-lock.json lib.mjs server.mjs dcc-mcp.env.example; do
+  install -m 640 "${SRC_DIR}/dcc-mcp/${f}" "${INSTALL_DIR}/dcc-mcp/${f}"
+done
 
 if [ ! -f "${INSTALL_DIR}/.env" ]; then
   # Pre-fill generated secrets; the operator adds the remaining values.

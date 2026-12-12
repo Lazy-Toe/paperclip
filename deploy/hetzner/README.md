@@ -113,6 +113,57 @@ tarvitsevat API-avaimen palvelimen `.env`:stä tai Secrets-sidonnoista.
 Jos tuonti epäonnistuu, aloita puhtaalta pöydältä: `docker compose down -v` poistaa
 palvelimen tietokannan ja datan, minkä jälkeen siirron voi ajaa uudelleen.
 
+## DCC agenttien käyttöön (valinnainen)
+
+`dcc-mcp/` on pieni MCP-palvelin, jolla agentit lukevat Deal Command Centerin diilejä
+ja tekevät niihin muutosehdotuksia. Ehdotus jää DCC:hen tilaan `pending`, ja ihminen
+hyväksyy sen. Palvelin kirjautuu DCC:n Supabaseen omalla agenttikäyttäjällä, joten
+DCC:n rivitason oikeudet pätevät sellaisenaan. Palvelimella ei ole julkaistua porttia.
+Paperclip tavoittaa sen compose-verkossa osoitteessa `http://dcc-mcp:8080/mcp`.
+Salaisuudet ovat erillisessä tiedostossa `dcc-mcp.env`, joten Paperclip ja sen agentit
+eivät näe DCC:n salasanaa.
+
+Työkalut: `dcc_list_deals`, `dcc_get_deal`, `dcc_pipeline_summary` ja `dcc_list_proposals`
+ovat lukuja. `dcc_propose_change` luo ehdotuksen.
+
+**Agenttikäyttäjän rooli DCC:ssä** ratkaisee, mitä agentti näkee:
+
+| Rooli | Näkee | Voi ehdottaa |
+| --- | --- | --- |
+| `viewer` | kaikki organisaation diilit | ei |
+| `manager` | oman tiiminsä diilit | kyllä, tiiminsä diileihin |
+| `sales_rep` | vain omat diilinsä (agentilla ei ole yhtään) | ei käytännössä |
+
+Aloita roolilla `viewer` (DCC:n SQL Editor):
+
+```sql
+update public.user_roles set role = 'viewer'
+where user_id = (select id from auth.users where email = '<agentin sähköposti>');
+```
+
+**Käyttöönotto palvelimella:**
+
+```sh
+cd /root/paperclip-src && git pull
+install -d -m 750 /opt/paperclip/dcc-mcp
+cp deploy/hetzner/dcc-mcp/{Dockerfile,.dockerignore,package.json,package-lock.json,lib.mjs,server.mjs} /opt/paperclip/dcc-mcp/
+cp deploy/hetzner/compose.yml /opt/paperclip/compose.yml
+cd /opt/paperclip
+install -m 600 /root/paperclip-src/deploy/hetzner/dcc-mcp/dcc-mcp.env.example dcc-mcp.env
+sed -i "s/^DCC_MCP_TOKEN=.*/DCC_MCP_TOKEN=$(openssl rand -hex 32)/" dcc-mcp.env
+nano dcc-mcp.env            # DCC_SUPABASE_ANON_KEY, DCC_AGENT_EMAIL, DCC_AGENT_PASSWORD
+echo 'COMPOSE_PROFILES=dcc' >> .env
+docker compose up -d --build
+docker compose logs --tail 20 dcc-mcp   # "dcc-mcp listening on :8080"
+grep DCC_MCP_TOKEN dcc-mcp.env           # tämä arvo Paperclipiin
+```
+
+**Liitos Paperclipissa:** Apps > Connect your own tool > Connect. MCP server URL on
+`http://dcc-mcp:8080/mcp`, ja todennukseksi valitaan bearer-avain, jonka arvo on
+`DCC_MCP_TOKEN`. Anna yhteys agentille, jonka pitää käyttää DCC:tä. Lukutyökalut
+luokitellaan lukemiseksi, ja `dcc_propose_change` kirjoittamiseksi, joten sille voi
+asettaa hyväksyntäpolitiikan (`doc/MCP-ACCESS-GOVERNANCE.md`).
+
 ## Ylläpito
 
 - **Päivitys:** `cd /opt/paperclip && ./update.sh`. Skripti ottaa varmuuskopion ensin.

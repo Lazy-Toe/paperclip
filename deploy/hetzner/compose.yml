@@ -80,6 +80,25 @@ services:
       db:
         condition: service_healthy
 
+  # Optional: Deal Command Center MCP server for agents (see README.md,
+  # "DCC agenttien käyttöön"). Starts only with COMPOSE_PROFILES=dcc in .env.
+  # Its secrets live in dcc-mcp.env, NOT in .env, so the Paperclip container
+  # and the agents it runs never see the DCC password. No published port:
+  # Paperclip reaches it at http://dcc-mcp:8080/mcp on the compose network.
+  dcc-mcp:
+    profiles: ["dcc"]
+    build: ./dcc-mcp
+    image: paperclip-dcc-mcp:local
+    restart: unless-stopped
+    env_file:
+      - dcc-mcp.env
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   pgdata:
   paperclip-data:

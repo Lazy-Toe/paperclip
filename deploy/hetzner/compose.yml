@@ -62,6 +62,9 @@ services:
       SERVE_UI: "true"
       PAPERCLIP_HOME: /paperclip
       PAPERCLIP_PUBLIC_URL: ${PAPERCLIP_PUBLIC_URL:?PAPERCLIP_PUBLIC_URL must be set in .env}
+      # Agents call back into Paperclip from inside this container, where the
+      # Tailscale name in PAPERCLIP_PUBLIC_URL does not resolve. Loopback works.
+      PAPERCLIP_API_URL: ${PAPERCLIP_API_URL:-http://127.0.0.1:3100}
       PAPERCLIP_DEPLOYMENT_MODE: authenticated
       PAPERCLIP_DEPLOYMENT_EXPOSURE: private
       PAPERCLIP_MIGRATION_AUTO_APPLY: "true"

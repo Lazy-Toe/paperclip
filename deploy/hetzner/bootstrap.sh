@@ -30,7 +30,7 @@ log "System updates"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get upgrade -y
-apt-get install -y --no-install-recommends ca-certificates curl gnupg ufw unattended-upgrades openssl
+apt-get install -y --no-install-recommends ca-certificates curl gnupg ufw unattended-upgrades openssl jq
 dpkg-reconfigure -f noninteractive unattended-upgrades
 
 log "Swap (4 GB) for small servers"
@@ -79,12 +79,12 @@ if ! command -v tailscale >/dev/null 2>&1; then
 fi
 if ! tailscale status >/dev/null 2>&1; then
   if [ -n "${TS_AUTHKEY:-}" ]; then
-    tailscale up --hostname=paperclip --authkey="${TS_AUTHKEY}"
+    tailscale up --hostname=paperclip --ssh --authkey="${TS_AUTHKEY}"
   elif [ -t 0 ]; then
     echo "Open the URL below in your browser to add this server to your tailnet:"
-    tailscale up --hostname=paperclip
+    tailscale up --hostname=paperclip --ssh
   else
-    echo "No TTY and no TS_AUTHKEY: skipping login. Run 'sudo tailscale up --hostname=paperclip' over SSH."
+    echo "No TTY and no TS_AUTHKEY: skipping login. Run 'sudo tailscale up --hostname=paperclip --ssh' from the console."
   fi
 fi
 
@@ -131,11 +131,37 @@ EOF
 systemctl daemon-reload
 systemctl enable --now paperclip-backup.timer
 
-TS_NAME="$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -n1 || true)"
+TS_NAME="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)"
+ENV_FILE="${INSTALL_DIR}/.env"
+
+# Fill values passed in by cloud-init, without overwriting what is already set.
+if [ -n "$TS_NAME" ] && grep -q '^PAPERCLIP_PUBLIC_URL=$' "$ENV_FILE"; then
+  sed -i "s|^PAPERCLIP_PUBLIC_URL=$|PAPERCLIP_PUBLIC_URL=https://${TS_NAME}|" "$ENV_FILE"
+fi
+if [ -n "${ANTHROPIC_API_KEY:-}" ] && grep -q '^ANTHROPIC_API_KEY=$' "$ENV_FILE"; then
+  # '|' cannot occur in an Anthropic key, so it is a safe sed delimiter.
+  sed -i "s|^ANTHROPIC_API_KEY=$|ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}|" "$ENV_FILE"
+fi
+
+if [ "${AUTO_START:-0}" = "1" ] \
+  && ! grep -q '^PAPERCLIP_PUBLIC_URL=$' "$ENV_FILE" \
+  && ! grep -q '^ANTHROPIC_API_KEY=$' "$ENV_FILE"; then
+  log "Starting Paperclip"
+  (cd "$INSTALL_DIR" && docker compose up -d)
+  for _ in $(seq 1 60); do
+    curl -fsS http://127.0.0.1:3100/api/health >/dev/null 2>&1 && break
+    sleep 5
+  done
+  tailscale serve --bg --https=443 http://127.0.0.1:3100
+  echo "Paperclip is up: https://${TS_NAME}"
+  echo "Open it from a Tailscale device, create your account and choose \"Claim this instance\"."
+  exit 0
+fi
+
 cat <<EOF
 
 Bootstrap done. Next steps:
-  1. Edit ${INSTALL_DIR}/.env:
+  1. Edit ${ENV_FILE}:
        PAPERCLIP_PUBLIC_URL=https://${TS_NAME:-<this-host>.<tailnet>.ts.net}
        ANTHROPIC_API_KEY=sk-ant-...
   2. cd ${INSTALL_DIR} && docker compose up -d

@@ -37,10 +37,13 @@ Postgresille ja 1–2 samanaikaiselle agenttiajolle; swap pehmentää muistipiik
 ## Asennus
 
 1. Luo Hetznerissä palvelin: **CX23** (tai CPX22), sijainti **Helsinki**, image **Ubuntu 24.04**,
-   oma SSH-avain, **Backups** päälle (+20 % hintaan).
-   Liitä `cloud-init.yaml` kenttään **Cloud config**. Palvelin ajaa silloin vaiheen 2 itse
-   (loki: `/var/log/paperclip-bootstrap.log`). Jos liität mukaan Tailscale auth keyn, myös
-   Tailscale-kirjautuminen hoituu; muuten aja SSH:lla `tailscale up --hostname=paperclip`.
+   **Backups** päälle (+20 % hintaan). SSH-avain on valinnainen: palvelimelle pääsee
+   Tailscale SSH:lla (`ssh root@paperclip` miltä tahansa tailnetin laitteelta).
+   Liitä `cloud-init.yaml` kenttään **Cloud config** ja korvaa siinä `TS_AUTHKEY_HERE`
+   Tailscale auth keyllä ja `ANTHROPIC_KEY_HERE` API-avaimella. Palvelin asentaa itsensä,
+   täyttää `.env`:n, käynnistää Paperclipin ja julkaisee sen osoitteeseen
+   `https://paperclip.<tailnet>.ts.net` noin 10 minuutissa (loki:
+   `/var/log/paperclip-bootstrap.log`). Siirry silloin suoraan vaiheeseen 6.
 2. Ilman cloud-initiä: kirjaudu ja aja asennus käsin:
 
    ```sh

@@ -124,17 +124,21 @@ Salaisuudet ovat erillisessä tiedostossa `dcc-mcp.env`, joten Paperclip ja sen 
 eivät näe DCC:n salasanaa.
 
 Työkalut: `dcc_list_deals`, `dcc_get_deal`, `dcc_pipeline_summary` ja `dcc_list_proposals`
-ovat lukuja. `dcc_propose_change` luo ehdotuksen.
+ovat lukuja. `dcc_propose_change` luo hyväksyttävän ehdotuksen. `dcc_apply_change` muuttaa
+diiliä suoraan (MEDDIC-pisteet, vaihe, close date, arvo, ARR ja muistiinpano historiaan):
+se ottaa ensin kopion diilistä (`deal_snapshots`) ja kirjaa muutoksen arvoineen ennen ja jälkeen
+tauluihin `agent_executions` ja `activity_log` (näkyy diilin historiassa). `dcc_revert_change`
+palauttaa muutoksen. Diilejä ei luoda, poisteta, arkistoida eikä siirretä toiselle.
 
 **Agenttikäyttäjän rooli DCC:ssä** ratkaisee, mitä agentti näkee:
 
-| Rooli | Näkee | Voi ehdottaa |
+| Rooli | Näkee | Voi ehdottaa ja muuttaa |
 | --- | --- | --- |
 | `viewer` | kaikki organisaation diilit | ei |
 | `manager` | oman tiiminsä diilit | kyllä, tiiminsä diileihin |
 | `sales_rep` | vain omat diilinsä (agentilla ei ole yhtään) | ei käytännössä |
 
-Aloita roolilla `viewer` (DCC:n SQL Editor):
+Lukemiseen riittää `viewer`, muutoksiin tarvitaan `manager` diilien tiimissä (DCC:n SQL Editor):
 
 ```sql
 update public.user_roles set role = 'viewer'

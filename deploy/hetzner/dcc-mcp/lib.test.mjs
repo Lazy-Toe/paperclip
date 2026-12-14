@@ -32,3 +32,32 @@ test("tokenMatches", () => {
   assert.equal(tokenMatches(undefined, "abc"), false);
   assert.equal(tokenMatches("Bearer ", ""), false);
 });
+
+import { buildDealPatch, revertPatch } from "./lib.mjs";
+
+test("buildDealPatch: only changed fields, with summary", () => {
+  const deal = { meddic: { M: 3, E: 4, DC: 3, DP: 2, I: 2, C: 2 }, stage: "Discovery", close_date: "2026-11-06", deal_value: 130000, arr: 100000 };
+  const r = buildDealPatch(deal, { meddic: { C: 3, M: 3 }, close_date: "2027-01-31", deal_value: 130000 });
+  assert.deepEqual(Object.keys(r.patch).sort(), ["close_date", "meddic"]);
+  assert.equal(r.patch.meddic.C, 3);
+  assert.equal(r.patch.meddic.E, 4);
+  assert.equal(r.before.meddic.C, 2);
+  assert.equal(r.before.close_date, "2026-11-06");
+  assert.deepEqual(r.summary, ["MEDDIC C 2→3", "close date 2026-11-06→2027-01-31"]);
+});
+
+test("buildDealPatch rejects bad input", () => {
+  const deal = { meddic: {}, stage: "A" };
+  assert.throws(() => buildDealPatch(deal, { meddic: { X: 1 } }));
+  assert.throws(() => buildDealPatch(deal, { meddic: { C: 6 } }));
+  assert.throws(() => buildDealPatch(deal, { close_date: "31.1.2027" }));
+  assert.throws(() => buildDealPatch(deal, { deal_value: -1 }));
+  assert.throws(() => buildDealPatch(deal, { stage: " " }));
+  assert.deepEqual(buildDealPatch(deal, { stage: "A" }).patch, {});
+});
+
+test("revertPatch restores before values only for allowed fields", () => {
+  assert.deepEqual(revertPatch({ before: { stage: "A", close_date: "2026-01-01", user_id: "x" } }), { stage: "A", close_date: "2026-01-01" });
+  assert.throws(() => revertPatch({ before: {} }));
+  assert.throws(() => revertPatch(null));
+});

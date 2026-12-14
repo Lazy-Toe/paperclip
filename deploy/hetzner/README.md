@@ -141,7 +141,13 @@ update public.user_roles set role = 'viewer'
 where user_id = (select id from auth.users where email = '<agentin sähköposti>');
 ```
 
-**Käyttöönotto palvelimella:**
+**Käyttöönotto palvelimella yhdellä komennolla** (kysyy arvot, käynnistää ja testaa):
+
+```sh
+cd /root/paperclip-src && git pull && bash deploy/hetzner/dcc-mcp/install.sh
+```
+
+Sama käsin:
 
 ```sh
 cd /root/paperclip-src && git pull

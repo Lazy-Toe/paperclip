@@ -5,8 +5,11 @@
 // remote_http connection with a bearer token.
 //
 // The server signs in to DCC's Supabase as a dedicated agent user, so every read
-// and write goes through DCC's own row-level security. Writes are only proposals
-// (agent_proposals, status pending): a human approves them in DCC.
+// and write goes through DCC's own row-level security (the agent user's DCC role
+// decides what it may see and change). Writes are either proposals (pending, a
+// human approves in DCC) or direct changes via dcc_apply_change, which snapshot
+// the deal first and log every change to agent_executions and the deal history
+// (activity_log) with before/after values, so dcc_revert_change can undo it.
 //
 // Environment:
 //   DCC_SUPABASE_URL        https://<project-ref>.supabase.co
@@ -21,7 +24,7 @@ import { createClient } from "@supabase/supabase-js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches } from "./lib.mjs";
+import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS } from "./lib.mjs";
 
 const env = process.env;
 for (const k of ["DCC_SUPABASE_URL", "DCC_SUPABASE_ANON_KEY", "DCC_AGENT_EMAIL", "DCC_AGENT_PASSWORD", "DCC_MCP_TOKEN"]) {
@@ -61,6 +64,14 @@ function ok(value) {
 function fail(message) {
   return { content: [{ type: "text", text: message }], isError: true };
 }
+async function agentUserId(c) {
+  const { data } = await c.auth.getSession();
+  if (!data.session) throw new Error("not signed in");
+  return data.session.user.id;
+}
+
+const DEAL_CHANGE_COLUMNS = "id, account_name, user_id, organization_id, team_id, stage, close_date, deal_value, arr, meddic";
+
 async function guarded(fn) {
   try {
     return await fn();
@@ -206,10 +217,141 @@ function buildServer() {
         if (insErr) {
           return fail(
             `DCC refused the proposal (${insErr.message}). The agent user's DCC role may not allow proposals on this deal; ` +
-              "a viewer can only read, a manager can propose on its team's deals.",
+              "a viewer can only read, a manager can propose and change its team's deals.",
           );
         }
         return ok({ proposal: data, note: "Pending human approval in Deal Command Center." });
+      }),
+  );
+
+  server.registerTool(
+    "dcc_apply_change",
+    {
+      title: "Change a deal directly (logged, revertible)",
+      description:
+        "Apply a change to a deal now, without human approval. Allowed fields only: MEDDIC scores (M, E, DC, DP, I, C; integers 0-5), " +
+        "stage, close_date (YYYY-MM-DD), deal_value, arr. Optionally add a note to the deal history. " +
+        "Every change is snapshotted first and logged with before/after values to the deal history and agent_executions; " +
+        "dcc_revert_change undoes it. Cannot create, delete, archive or reassign deals.",
+      inputSchema: {
+        deal_id: z.string().uuid(),
+        changes: z
+          .object({
+            meddic: z.object(Object.fromEntries(MEDDIC_KEYS.map((k) => [k, z.number().int().min(0).max(5).optional()]))).optional(),
+            stage: z.string().optional(),
+            close_date: z.string().optional(),
+            deal_value: z.number().optional(),
+            arr: z.number().optional(),
+          })
+          .describe("Only the fields to change"),
+        note: z.string().max(4000).optional().describe("Note for the deal history, e.g. a summary of the email"),
+        reason: z.string().min(10).max(2000).describe("Why, with evidence from the source"),
+        source_ref: z.string().max(300).optional().describe("Where this came from, e.g. email subject and date"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ deal_id, changes, note, reason, source_ref }) =>
+      guarded(async () => {
+        const c = await db();
+        const uid = await agentUserId(c);
+        const { data: deal, error } = await c.from("deals").select(DEAL_CHANGE_COLUMNS).eq("id", deal_id).maybeSingle();
+        if (error) throw error;
+        if (!deal) return fail("Deal not found or not visible to the agent user.");
+        const meddic = changes.meddic ? Object.fromEntries(Object.entries(changes.meddic).filter(([, v]) => v !== undefined)) : undefined;
+        const { patch, before, after, summary } = buildDealPatch(deal, { ...changes, meddic });
+        const changed = Object.keys(patch).length > 0;
+        if (!changed && !note) return fail("Nothing to change: the values are already the same and no note was given.");
+
+        const warnings = [];
+        if (changed) {
+          const snap = await c.from("deal_snapshots").insert({ user_id: uid, deal_id, label: "Before agent change", deal_data: deal });
+          if (snap.error) warnings.push(`snapshot not saved: ${snap.error.message}`);
+
+          const { data: upd, error: updErr } = await c.from("deals").update(patch).eq("id", deal_id).select("id");
+          if (updErr) return fail(`DCC refused the change: ${updErr.message}`);
+          if (!upd || upd.length === 0) {
+            return fail("DCC refused the change: the agent user's role may not edit this deal (needs manager in the deal's team, or admin).");
+          }
+        }
+
+        const payload = { changes: patch, note: note || null, reason, source_ref: source_ref || null };
+        const result = { before, after };
+        let executionId = null;
+        if (changed) {
+          const type = patch.meddic ? "meddpicc_update" : "stage_move";
+          const now = new Date().toISOString();
+          const prop = await c
+            .from("agent_proposals")
+            .insert({
+              deal_id, organization_id: deal.organization_id, team_id: deal.team_id, owner_user_id: deal.user_id,
+              type, payload, reason, confidence: 1, source: "manual", trigger_ref: "paperclip:auto",
+              status: "executed", executed_at: now, executed_by: uid, execution_result: result,
+            })
+            .select("id")
+            .single();
+          if (prop.error) warnings.push(`agent_proposals log failed: ${prop.error.message}`);
+          else {
+            const ex = await c
+              .from("agent_executions")
+              .insert({
+                proposal_id: prop.data.id, deal_id, organization_id: deal.organization_id, action_type: "field_update",
+                payload, result, executed_by: uid, permission_level: 5, source: "mcp",
+              })
+              .select("id")
+              .single();
+            if (ex.error) warnings.push(`agent_executions log failed: ${ex.error.message}`);
+            else executionId = ex.data.id;
+          }
+        }
+
+        const description = [
+          "Agentti" + (source_ref ? ` (${source_ref})` : ""),
+          summary.length ? summary.join(", ") : null,
+          note ? `Muistiinpano: ${note}` : null,
+          `Peruste: ${reason}`,
+        ].filter(Boolean).join(" · ");
+        const log = await c.from("activity_log").insert({
+          deal_id, user_id: uid, action_type: changed ? "agent_update" : "agent_note", description,
+          metadata: { ...result, execution_id: executionId, source_ref: source_ref || null },
+        });
+        if (log.error) warnings.push(`deal history log failed: ${log.error.message}`);
+
+        return ok({ applied: changed, summary, before, after, executionId, warnings });
+      }),
+  );
+
+  server.registerTool(
+    "dcc_revert_change",
+    {
+      title: "Undo a direct change",
+      description: "Restore the before values of an earlier dcc_apply_change (by its executionId) and log the revert.",
+      inputSchema: { execution_id: z.string().uuid(), reason: z.string().min(5).max(2000) },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ execution_id, reason }) =>
+      guarded(async () => {
+        const c = await db();
+        const uid = await agentUserId(c);
+        const { data: ex, error } = await c.from("agent_executions").select("id, proposal_id, deal_id, organization_id, result, action_type").eq("id", execution_id).maybeSingle();
+        if (error) throw error;
+        if (!ex) return fail("Execution not found or not visible.");
+        if (ex.action_type !== "field_update") return fail("Only field_update executions can be reverted.");
+        const patch = revertPatch(ex.result);
+        const { data: upd, error: updErr } = await c.from("deals").update(patch).eq("id", ex.deal_id).select("id");
+        if (updErr) return fail(`DCC refused the revert: ${updErr.message}`);
+        if (!upd || upd.length === 0) return fail("DCC refused the revert (role).");
+        const warnings = [];
+        const rev = await c.from("agent_executions").insert({
+          proposal_id: ex.proposal_id, deal_id: ex.deal_id, organization_id: ex.organization_id, action_type: "revert",
+          payload: { reverts: execution_id, reason }, result: { restored: patch }, executed_by: uid, permission_level: 5, source: "mcp",
+        });
+        if (rev.error) warnings.push(`agent_executions log failed: ${rev.error.message}`);
+        const log = await c.from("activity_log").insert({
+          deal_id: ex.deal_id, user_id: uid, action_type: "agent_revert",
+          description: `Agentti perui muutoksen · Peruste: ${reason}`, metadata: { reverts: execution_id, restored: patch },
+        });
+        if (log.error) warnings.push(`deal history log failed: ${log.error.message}`);
+        return ok({ reverted: execution_id, restored: patch, warnings });
       }),
   );
 

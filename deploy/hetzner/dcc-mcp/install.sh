@@ -57,7 +57,8 @@ ask DCC_AGENT_EMAIL "Agenttikäyttäjän sähköposti"
 ask DCC_AGENT_PASSWORD "Agenttikäyttäjän salasana (ei näy kirjoittaessa)" secret
 if [ -z "$(get DCC_MCP_TOKEN)" ]; then
   # Readable token (4 x 6 chars) so it can be typed by hand into Paperclip.
-  tok="$(tr -dc 'a-z0-9' </dev/urandom | head -c 24 | sed -E 's/(.{6})/\1-/g; s/-$//')"
+  # openssl, not tr|head: under pipefail the SIGPIPE from head aborted the script.
+  tok="$(openssl rand -hex 12 | sed -E 's/(.{6})/\1-/g; s/-$//')"
   put DCC_MCP_TOKEN "$tok"
 fi
 

@@ -24,7 +24,7 @@ import { createClient } from "@supabase/supabase-js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS } from "./lib.mjs";
+import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS, buildNewDeal, stageNames } from "./lib.mjs";
 
 const env = process.env;
 for (const k of ["DCC_SUPABASE_URL", "DCC_SUPABASE_ANON_KEY", "DCC_AGENT_EMAIL", "DCC_AGENT_PASSWORD", "DCC_MCP_TOKEN"]) {
@@ -232,7 +232,7 @@ function buildServer() {
         "Apply a change to a deal now, without human approval. Allowed fields only: MEDDIC scores (M, E, DC, DP, I, C; integers 0-5), " +
         "stage, close_date (YYYY-MM-DD), deal_value, arr. Optionally add a note to the deal history. " +
         "Every change is snapshotted first and logged with before/after values to the deal history and agent_executions; " +
-        "dcc_revert_change undoes it. Cannot create, delete, archive or reassign deals.",
+        "dcc_revert_change undoes it. Cannot delete, archive or reassign deals; use dcc_create_deal for a new deal.",
       inputSchema: {
         deal_id: z.string().uuid(),
         changes: z
@@ -317,6 +317,63 @@ function buildServer() {
         if (log.error) warnings.push(`deal history log failed: ${log.error.message}`);
 
         return ok({ applied: changed, summary, before, after, executionId, warnings });
+      }),
+  );
+
+  server.registerTool(
+    "dcc_create_deal",
+    {
+      title: "Create a new deal in the pipeline (logged)",
+      description:
+        "Create a new deal (case) in Deal Command Center's pipeline now, without human approval. " +
+        "Use this when the source describes a new opportunity that is not yet in DCC; check dcc_list_deals first. " +
+        "Refuses if an open deal with the same account name exists (then use dcc_apply_change), unless allow_duplicate is true. " +
+        "stage must be one of the organization's pipeline stages (default: the first). Organization, team and technical owner " +
+        "are set by DCC. The creation is logged to the deal history.",
+      inputSchema: {
+        account_name: z.string().min(1).max(200).describe("Customer or case name"),
+        owner: z.string().max(200).optional().describe("Deal owner's name as shown in DCC, e.g. the sender's first name"),
+        stage: z.string().optional(),
+        close_date: z.string().optional().describe("YYYY-MM-DD; DCC defaults to today"),
+        deal_value: z.number().optional(),
+        arr: z.number().optional(),
+        meddic: z.object(Object.fromEntries(MEDDIC_KEYS.map((k) => [k, z.number().int().min(0).max(5).optional()]))).optional(),
+        note: z.string().max(4000).optional().describe("Note for the deal history, e.g. a summary of the email"),
+        reason: z.string().min(10).max(2000).describe("Why, with evidence from the source"),
+        source_ref: z.string().max(300).optional().describe("Where this came from, e.g. email subject and date"),
+        allow_duplicate: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (input) =>
+      guarded(async () => {
+        const c = await db();
+        const uid = await agentUserId(c);
+        const org = await c.from("organizations").select("pipeline_stages").limit(1).maybeSingle();
+        const row = buildNewDeal(input, stageNames(org.data && org.data.pipeline_stages));
+        if (!input.allow_duplicate) {
+          const dup = await c.from("deals").select("id, account_name").eq("archived", false).ilike("account_name", row.account_name).limit(1);
+          if (dup.error) throw dup.error;
+          if (dup.data && dup.data.length) {
+            return fail(`An open deal "${dup.data[0].account_name}" already exists (id ${dup.data[0].id}). Use dcc_apply_change, or set allow_duplicate.`);
+          }
+        }
+        const { data: created, error } = await c.from("deals").insert({ ...row, user_id: uid }).select(DEAL_CHANGE_COLUMNS).single();
+        if (error) return fail(`DCC refused to create the deal: ${error.message} (the agent user needs role manager, sales_rep or admin).`);
+
+        const warnings = [];
+        const description = [
+          "Agentti loi diilin" + (input.source_ref ? ` (${input.source_ref})` : ""),
+          `${created.account_name}, vaihe ${created.stage}`,
+          input.note ? `Muistiinpano: ${input.note}` : null,
+          `Peruste: ${input.reason}`,
+        ].filter(Boolean).join(" · ");
+        const log = await c.from("activity_log").insert({
+          deal_id: created.id, user_id: uid, action_type: "agent_create", description,
+          metadata: { after: created, source_ref: input.source_ref || null },
+        });
+        if (log.error) warnings.push(`deal history log failed: ${log.error.message}`);
+        return ok({ created: dealSummary(created), deal_id: created.id, warnings, undo: "Archive the deal in DCC if it was created by mistake." });
       }),
   );
 

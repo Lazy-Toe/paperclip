@@ -128,7 +128,9 @@ ovat lukuja. `dcc_propose_change` luo hyväksyttävän ehdotuksen. `dcc_apply_ch
 diiliä suoraan (MEDDIC-pisteet, vaihe, close date, arvo, ARR ja muistiinpano historiaan):
 se ottaa ensin kopion diilistä (`deal_snapshots`) ja kirjaa muutoksen arvoineen ennen ja jälkeen
 tauluihin `agent_executions` ja `activity_log` (näkyy diilin historiassa). `dcc_revert_change`
-palauttaa muutoksen. Diilejä ei luoda, poisteta, arkistoida eikä siirretä toiselle.
+palauttaa muutoksen. `dcc_create_deal` luo uuden diilin funneliin (vaihe organisaation
+vaiheista, oletuksena ensimmäinen) ja kirjaa luonnin historiaan. Se kieltäytyy, jos samanniminen
+avoin diili on jo olemassa. Diilejä ei poisteta, arkistoida eikä siirretä toiselle.
 
 **Agenttikäyttäjän rooli DCC:ssä** ratkaisee, mitä agentti näkee:
 

@@ -151,3 +151,50 @@ export function revertPatch(result) {
   for (const k of Object.keys(before)) if (allowed.includes(k)) patch[k] = before[k];
   return patch;
 }
+
+export const DEFAULT_STAGES = ["Prospecting", "Discovery", "Proposal", "Negotiation", "Commit"];
+
+// Stage names from an organization's pipeline_stages ([{name, order}]), else DCC's defaults.
+export function stageNames(pipelineStages) {
+  if (!Array.isArray(pipelineStages) || !pipelineStages.length) return DEFAULT_STAGES;
+  const names = [...pipelineStages]
+    .filter((s) => s && typeof s.name === "string" && s.name.trim())
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((s) => s.name.trim());
+  return names.length ? names : DEFAULT_STAGES;
+}
+
+// Row for a new deal. Organization, team and technical owner are set by DCC's
+// enforce_deal_scope trigger, so they are never taken from input.
+export function buildNewDeal(input, stages = DEFAULT_STAGES) {
+  const i = input || {};
+  const name = String(i.account_name ?? "").trim();
+  if (!name || name.length > 200) throw new Error("account_name must be 1-200 characters");
+  let stage = stages[0];
+  if (i.stage !== undefined && String(i.stage).trim()) {
+    const want = String(i.stage).trim().toLowerCase();
+    stage = stages.find((s) => s.toLowerCase() === want);
+    if (!stage) throw new Error(`stage must be one of: ${stages.join(", ")}`);
+  }
+  const row = { account_name: name, stage, deal_owner: String(i.owner ?? "").trim().slice(0, 200) };
+  if (i.close_date !== undefined) {
+    if (!DATE_RE.test(i.close_date) || Number.isNaN(Date.parse(i.close_date))) throw new Error("close_date must be YYYY-MM-DD");
+    row.close_date = i.close_date;
+  }
+  for (const f of ["deal_value", "arr"]) {
+    if (i[f] === undefined) continue;
+    if (typeof i[f] !== "number" || !Number.isFinite(i[f]) || i[f] < 0) throw new Error(`${f} must be a number >= 0`);
+    row[f] = i[f];
+  }
+  if (i.meddic && Object.keys(i.meddic).length) {
+    const m = { M: 1, E: 1, DC: 1, DP: 1, I: 1, C: 1 };
+    for (const [k, v] of Object.entries(i.meddic)) {
+      if (v === undefined) continue;
+      if (!MEDDIC_KEYS.includes(k)) throw new Error(`Unknown MEDDIC key ${k}`);
+      if (!Number.isInteger(v) || v < 0 || v > 5) throw new Error(`MEDDIC ${k} must be an integer 0-5`);
+      m[k] = v;
+    }
+    row.meddic = m;
+  }
+  return row;
+}

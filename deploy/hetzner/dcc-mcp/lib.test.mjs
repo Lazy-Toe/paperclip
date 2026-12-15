@@ -61,3 +61,20 @@ test("revertPatch restores before values only for allowed fields", () => {
   assert.throws(() => revertPatch({ before: {} }));
   assert.throws(() => revertPatch(null));
 });
+
+import { buildNewDeal, stageNames } from "./lib.mjs";
+
+test("stageNames uses the organization's order, else defaults", () => {
+  assert.deepEqual(stageNames([{ name: "B", order: 1 }, { name: "A", order: 0 }]), ["A", "B"]);
+  assert.equal(stageNames(null)[0], "Prospecting");
+});
+
+test("buildNewDeal: defaults, case-insensitive stage, never scope fields", () => {
+  const r = buildNewDeal({ account_name: " Acme ", stage: "discovery", deal_value: 50000, meddic: { C: 3 }, owner: "Mika", organization_id: "x", user_id: "y" });
+  assert.deepEqual(r, { account_name: "Acme", stage: "Discovery", deal_owner: "Mika", deal_value: 50000, meddic: { M: 1, E: 1, DC: 1, DP: 1, I: 1, C: 3 } });
+  assert.equal(buildNewDeal({ account_name: "B" }).stage, "Prospecting");
+  assert.throws(() => buildNewDeal({ account_name: "" }));
+  assert.throws(() => buildNewDeal({ account_name: "A", stage: "Nope" }));
+  assert.throws(() => buildNewDeal({ account_name: "A", close_date: "1.2.2027" }));
+  assert.throws(() => buildNewDeal({ account_name: "A", arr: -5 }));
+});

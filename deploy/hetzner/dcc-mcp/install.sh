@@ -16,7 +16,7 @@ ENV_FILE="${INSTALL_DIR}/dcc-mcp.env"
 
 echo "== Kopioidaan tiedostot"
 install -d -m 750 "${INSTALL_DIR}/dcc-mcp"
-for f in Dockerfile .dockerignore package.json package-lock.json lib.mjs server.mjs; do
+for f in Dockerfile .dockerignore package.json package-lock.json lib.mjs rubric.mjs server.mjs; do
   install -m 640 "${SRC_DIR}/${f}" "${INSTALL_DIR}/dcc-mcp/${f}"
 done
 if ! cmp -s "${SRC_DIR}/../compose.yml" "${INSTALL_DIR}/compose.yml"; then

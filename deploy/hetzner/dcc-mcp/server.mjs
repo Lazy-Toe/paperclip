@@ -25,6 +25,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS, buildNewDeal, stageNames } from "./lib.mjs";
+import { rubricPromptText } from "./rubric.mjs";
+
+// DCC's 0-5 scale for the scores an agent may set, so a 3 means the same as on the case page.
+const SCORING_HINT =
+  " Score MEDDIC by DCC's scale: give the highest level whose evidence the source fully shows, 0 = not assessed; never raise a score without evidence.\n" +
+  rubricPromptText(MEDDIC_KEYS);
 
 const env = process.env;
 for (const k of ["DCC_SUPABASE_URL", "DCC_SUPABASE_ANON_KEY", "DCC_AGENT_EMAIL", "DCC_AGENT_PASSWORD", "DCC_MCP_TOKEN"]) {
@@ -139,6 +145,19 @@ function buildServer() {
   );
 
   server.registerTool(
+    "dcc_scoring_scale",
+    {
+      title: "MEDDPICC scoring scale",
+      description:
+        "What each score 0-5 means for every MEDDPICC criterion (M, E, DC, DP, PP, I, C, CO) and for customer urgency, " +
+        "as shown on DCC's case page. Read it before judging or explaining scores.",
+      inputSchema: {},
+      annotations: READ,
+    },
+    () => guarded(async () => ok({ scale: rubricPromptText() })),
+  );
+
+  server.registerTool(
     "dcc_pipeline_summary",
     {
       title: "Pipeline summary",
@@ -232,7 +251,8 @@ function buildServer() {
         "Apply a change to a deal now, without human approval. Allowed fields only: MEDDIC scores (M, E, DC, DP, I, C; integers 0-5), " +
         "stage, close_date (YYYY-MM-DD), deal_value, arr. Optionally add a note to the deal history. " +
         "Every change is snapshotted first and logged with before/after values to the deal history and agent_executions; " +
-        "dcc_revert_change undoes it. Cannot delete, archive or reassign deals; use dcc_create_deal for a new deal.",
+        "dcc_revert_change undoes it. Cannot delete, archive or reassign deals; use dcc_create_deal for a new deal." +
+        SCORING_HINT,
       inputSchema: {
         deal_id: z.string().uuid(),
         changes: z
@@ -329,7 +349,8 @@ function buildServer() {
         "Use this when the source describes a new opportunity that is not yet in DCC; check dcc_list_deals first. " +
         "Refuses if an open deal with the same account name exists (then use dcc_apply_change), unless allow_duplicate is true. " +
         "stage must be one of the organization's pipeline stages (default: the first). Organization, team and technical owner " +
-        "are set by DCC. The creation is logged to the deal history.",
+        "are set by DCC. The creation is logged to the deal history." +
+        SCORING_HINT,
       inputSchema: {
         account_name: z.string().min(1).max(200).describe("Customer or case name"),
         owner: z.string().max(200).optional().describe("Deal owner's name as shown in DCC, e.g. the sender's first name"),

@@ -78,3 +78,11 @@ test("buildNewDeal: defaults, case-insensitive stage, never scope fields", () =>
   assert.throws(() => buildNewDeal({ account_name: "A", close_date: "1.2.2027" }));
   assert.throws(() => buildNewDeal({ account_name: "A", arr: -5 }));
 });
+
+import { rubricPromptText as scaleText } from "./rubric.mjs";
+import { MEDDIC_KEYS } from "./lib.mjs";
+test("scoring scale covers the six MEDDIC keys with levels 0-5", () => {
+  const text = scaleText(MEDDIC_KEYS);
+  for (const k of MEDDIC_KEYS) assert.match(text, new RegExp(`^${k} `, "m"));
+  assert.match(text, /5 = Proven champion/);
+});

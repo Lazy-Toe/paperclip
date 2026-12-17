@@ -93,6 +93,8 @@ install -d -m 750 "${INSTALL_DIR}" "${INSTALL_DIR}/backups"
 for f in compose.yml backup.sh update.sh README.md .env.example; do
   install -m 640 "${SRC_DIR}/${f}" "${INSTALL_DIR}/${f}"
 done
+# New Claude agents default to claude_local + engine=cli (see claude-default/).
+install -m 640 "${SRC_DIR}/claude-default/claude-default.sql" "${INSTALL_DIR}/claude-default.sql"
 chmod 750 "${INSTALL_DIR}/backup.sh" "${INSTALL_DIR}/update.sh"
 # Optional DCC MCP server (compose profile "dcc"): source only, secrets stay in dcc-mcp.env.
 install -d -m 750 "${INSTALL_DIR}/dcc-mcp"
@@ -157,6 +159,8 @@ if [ "${AUTO_START:-0}" = "1" ] \
     curl -fsS http://127.0.0.1:3100/api/health >/dev/null 2>&1 && break
     sleep 5
   done
+  (cd "$INSTALL_DIR" && docker compose exec -T db psql -q -U paperclip -d paperclip -v ON_ERROR_STOP=1 < claude-default.sql) \
+    || echo "Could not install the Claude default trigger; run deploy/hetzner/claude-default/install.sh later."
   tailscale serve --bg --https=443 http://127.0.0.1:3100
   echo "Paperclip is up: https://${TS_NAME}"
   echo "Open it from a Tailscale device, create your account and choose \"Claim this instance\"."

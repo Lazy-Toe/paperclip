@@ -44,6 +44,11 @@ echo "==> Waiting for health"
 for _ in $(seq 1 60); do
   if curl -fsS http://127.0.0.1:3100/api/health >/dev/null 2>&1; then
     echo "Healthy on ${NEW_IMAGE}"
+    if [ -f claude-default.sql ]; then
+      # Re-apply the new-Claude-agent default (idempotent) in case an update dropped it.
+      docker compose exec -T db psql -q -U paperclip -d paperclip -v ON_ERROR_STOP=1 < claude-default.sql \
+        || echo "Warning: could not re-apply claude-default.sql" >&2
+    fi
     exit 0
   fi
   sleep 5

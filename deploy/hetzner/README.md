@@ -176,6 +176,25 @@ grep DCC_MCP_TOKEN dcc-mcp.env           # tämä arvo Paperclipiin
 luokitellaan lukemiseksi, ja `dcc_propose_change` kirjoittamiseksi, joten sille voi
 asettaa hyväksyntäpolitiikan (`doc/MCP-ACCESS-GOVERNANCE.md`).
 
+## Uusien Claude-agenttien oletus: tilaus ja CLI
+
+Upstream-imagessa uusi Claude-agentti syntyy `paperclip_runner`-adapterilla (ACPX) tai
+`claude_local`-adapterilla ACP-moottorilla, ja kumpikin kaatuu tässä kontissa
+(paperclipai/paperclip#18557). Tietokantatriggeri `claude-default/claude-default.sql`
+korjaa uuden agentin luontihetkellä: `adapterType: claude_local` ja `engine: cli`.
+Malli, ympäristömuuttujat ja muut asetukset säilyvät. Agentti käyttää palvelimelle
+kirjautunutta Claude-tilausta, kun agentille ei ole valittu API-avainta.
+
+Koskee vain uusia agentteja. Olemassa oleviin ja myöhempiin muokkauksiin (myös
+Advanced YAML:ssa takaisin `paperclip_runner`iin) se ei koske. Codex- ja muut adapterit
+ennallaan. `update.sh` asentaa triggerin uudelleen päivityksen jälkeen.
+
+```sh
+cd /root/paperclip-src && git pull && bash deploy/hetzner/claude-default/install.sh
+```
+
+Poisto: `docker compose exec -T db psql -U paperclip -d paperclip -c "DROP TRIGGER IF EXISTS hetzner_claude_default ON public.agents"`.
+
 ## Ylläpito
 
 - **Päivitys:** `cd /opt/paperclip && ./update.sh`. Skripti ottaa varmuuskopion ensin.

@@ -86,3 +86,60 @@ test("scoring scale covers the six MEDDIC keys with levels 0-5", () => {
   for (const k of MEDDIC_KEYS) assert.match(text, new RegExp(`^${k} `, "m"));
   assert.match(text, /5 = Proven champion/);
 });
+
+import { buildDetailsPatch, buildNextStep } from "./lib.mjs";
+
+const ids = () => { let n = 0; return () => `id${++n}`; };
+
+test("buildDetailsPatch: merges stakeholders by name and sets one primary", () => {
+  const deal = { stakeholders: [{ id: "a", name: "Anna", title: "CFO", roleInDeal: "economic_buyer", influenceLevel: 5, attitude: "neutral", businessPriority: "", keyConcern: "", relationshipStrength: 2, actionNeeded: "", isPrimary: true }] };
+  const r = buildDetailsPatch(deal, { stakeholders: [{ name: "anna", attitude: "supporter" }, { name: "Pekka", role: "champion", primary: true }] }, { newId: ids(), now: "t" });
+  assert.equal(r.patch.stakeholders.length, 2);
+  assert.equal(r.patch.stakeholders[0].attitude, "supporter");
+  assert.equal(r.patch.stakeholders[0].title, "CFO");
+  assert.equal(r.patch.stakeholders[0].isPrimary, false);
+  assert.equal(r.patch.stakeholders[1].roleInDeal, "champion");
+  assert.equal(r.patch.stakeholders[1].isPrimary, true);
+  assert.equal(r.before.stakeholders[0].attitude, "neutral");
+  assert.equal(deal.stakeholders[0].attitude, "neutral");
+});
+
+test("buildDetailsPatch: implicate pain, notes, company fields, review", () => {
+  const deal = { meddpicc_extensions: null, notes: null, company_profile: { fields: [{ id: "f", label: "Industry", value: "" }] } };
+  const r = buildDetailsPatch(deal, {
+    implicate_pain: { consequence_of_inaction: "Kulut kasvavat", urgency: 4 },
+    criterion_notes: { C: "Pekka ajaa" },
+    paper_process: 2,
+    company_fields: [{ label: "industry", value: "Rakentaminen" }, { label: "ERP System", value: "SAP" }],
+    notes: [{ content: "Tapaaminen 15.12.", tags: ["discovery"] }],
+    deal_review: { next_best_move: "Sovi EB-tapaaminen" },
+  }, { newId: ids(), now: "2026-12-18T00:00:00Z" });
+  const ext = r.patch.meddpicc_extensions;
+  assert.equal(ext.PP, 2);
+  assert.equal(ext.CO, 0);
+  assert.equal(ext.implicatePain.consequenceOfInaction, "Kulut kasvavat");
+  assert.equal(ext.implicatePain.urgencyScore, 4);
+  assert.equal(ext.implicatePain.sixMonthImpact, "");
+  assert.equal(ext.criterionNotes.C, "Pekka ajaa");
+  assert.deepEqual(r.patch.company_profile.fields.map((f) => f.value), ["Rakentaminen", "SAP"]);
+  assert.equal(r.patch.notes[0].type, "meeting");
+  assert.equal(r.patch.notes[0].createdAt, "2026-12-18T00:00:00Z");
+  assert.equal(r.patch.deal_review.nextBestMove, "Sovi EB-tapaaminen");
+  assert.equal(r.before.notes, null);
+});
+
+test("buildDetailsPatch rejects bad values, skips no-ops", () => {
+  assert.throws(() => buildDetailsPatch({}, { stakeholders: [{ name: "A", role: "boss" }] }, { newId: ids(), now: "t" }));
+  assert.throws(() => buildDetailsPatch({}, { implicate_pain: { urgency: 9 } }, { newId: ids(), now: "t" }));
+  assert.throws(() => buildDetailsPatch({}, { criterion_notes: { X: "a" } }, { newId: ids(), now: "t" }));
+  assert.throws(() => buildDetailsPatch({}, { notes: [{ content: "a", tags: ["nope"] }] }, { newId: ids(), now: "t" }));
+  const deal = { company_profile: { fields: [{ id: "f", label: "ERP System", value: "SAP" }] } };
+  assert.deepEqual(buildDetailsPatch(deal, { company_fields: [{ label: "ERP System", value: "SAP" }] }, { newId: ids(), now: "t" }).patch, {});
+});
+
+test("buildNextStep and revertPatch for detail columns", () => {
+  assert.deepEqual(buildNextStep({ title: "Soita Pekalle", due_date: "2027-01-10" }), { title: "Soita Pekalle", type: "task", description: "", status: "planned", due_date: "2027-01-10" });
+  assert.throws(() => buildNextStep({ title: "" }));
+  assert.throws(() => buildNextStep({ title: "a", type: "lunch" }));
+  assert.deepEqual(revertPatch({ before: { notes: null, stakeholders: [] } }), { notes: null, stakeholders: [] });
+});

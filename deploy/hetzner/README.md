@@ -130,7 +130,10 @@ se ottaa ensin kopion diilistä (`deal_snapshots`) ja kirjaa muutoksen arvoineen
 tauluihin `agent_executions` ja `activity_log` (näkyy diilin historiassa). `dcc_revert_change`
 palauttaa muutoksen. `dcc_create_deal` luo uuden diilin funneliin (vaihe organisaation
 vaiheista, oletuksena ensimmäinen) ja kirjaa luonnin historiaan. Se kieltäytyy, jos samanniminen
-avoin diili on jo olemassa. Diilejä ei poisteta, arkistoida eikä siirretä toiselle.
+avoin diili on jo olemassa. `dcc_update_details` täyttää diilin välilehdet: stakeholderit
+(yhdistetään nimellä), MEDDPICC-tekstit (Implicate Pain, kriteerikohtaiset muistiinpanot, PP ja CO),
+yritysprofiilin kentät, muistiinpanot, deal review'n ja next stepin (suunniteltu aktiviteetti).
+Kenttämuutokset kirjataan ja peruttavissa `dcc_revert_change`:lla; luotu next step poistetaan DCC:ssä. Diilejä ei poisteta, arkistoida eikä siirretä toiselle.
 
 **Agenttikäyttäjän rooli DCC:ssä** ratkaisee, mitä agentti näkee:
 

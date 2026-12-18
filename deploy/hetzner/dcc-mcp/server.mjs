@@ -24,7 +24,8 @@ import { createClient } from "@supabase/supabase-js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS, buildNewDeal, stageNames } from "./lib.mjs";
+import { dealSummary, pipelineSummary, PROPOSAL_TYPES, tokenMatches, buildDealPatch, revertPatch, MEDDIC_KEYS, buildNewDeal, stageNames, buildDetailsPatch, buildNextStep, DETAIL_COLUMNS, STAKEHOLDER_ROLES, ATTITUDES, NOTE_TYPES, NOTE_TAGS, CRITERIA, ACTIVITY_TYPES } from "./lib.mjs";
+import { randomUUID } from "node:crypto";
 import { rubricPromptText } from "./rubric.mjs";
 
 // DCC's 0-5 scale for the scores an agent may set, so a 3 means the same as on the case page.
@@ -62,7 +63,7 @@ const DEAL_LIST_COLUMNS =
   "id, account_name, deal_owner, stage, deal_value, arr, close_date, stage_changed_at, archived, meddic";
 const DEAL_DETAIL_COLUMNS =
   DEAL_LIST_COLUMNS +
-  ", user_id, competition_present, meddpicc_extensions, stakeholders, notes, deal_review, sql_gate, created_at, updated_at";
+  ", user_id, competition_present, meddpicc_extensions, stakeholders, notes, deal_review, company_profile, sql_gate, created_at, updated_at";
 
 function ok(value) {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
@@ -251,7 +252,7 @@ function buildServer() {
         "Apply a change to a deal now, without human approval. Allowed fields only: MEDDIC scores (M, E, DC, DP, I, C; integers 0-5), " +
         "stage, close_date (YYYY-MM-DD), deal_value, arr. Optionally add a note to the deal history. " +
         "Every change is snapshotted first and logged with before/after values to the deal history and agent_executions; " +
-        "dcc_revert_change undoes it. Cannot delete, archive or reassign deals; use dcc_create_deal for a new deal." +
+        "dcc_revert_change undoes it. Cannot delete, archive or reassign deals; use dcc_create_deal for a new deal and dcc_update_details for stakeholders, MEDDPICC texts, company profile, notes and next step." +
         SCORING_HINT,
       inputSchema: {
         deal_id: z.string().uuid(),
@@ -399,10 +400,125 @@ function buildServer() {
   );
 
   server.registerTool(
+    "dcc_update_details",
+    {
+      title: "Fill in a deal's case details (logged, revertible)",
+      description:
+        "Write case details from a source (e.g. an email) into a deal's DCC tabs, without human approval: " +
+        "stakeholders (merged by name; new ones added), MEDDPICC texts (Implicate Pain, per-criterion notes, Paper Process and Competition scores), " +
+        "company profile fields (merged by label, e.g. Industry, Organization, ERP System), notes (appended), deal review " +
+        "(main blocker, next best move) and the next step (a planned activity). Give only what the source states; do not invent. " +
+        "Snapshot and before/after values are logged; dcc_revert_change undoes the field changes (a created next step stays, delete it in DCC).",
+      inputSchema: {
+        deal_id: z.string().uuid(),
+        stakeholders: z.array(z.object({
+          name: z.string().min(1).max(200),
+          title: z.string().max(200).optional(),
+          role: z.enum(STAKEHOLDER_ROLES).optional(),
+          influence: z.number().int().min(1).max(5).optional(),
+          attitude: z.enum(ATTITUDES).optional(),
+          relationship: z.number().int().min(1).max(5).optional().describe("Relationship strength 1-5"),
+          business_priority: z.string().max(1000).optional(),
+          key_concern: z.string().max(1000).optional(),
+          action_needed: z.string().max(1000).optional(),
+          phone: z.string().max(50).optional(),
+          email: z.string().max(200).optional(),
+          primary: z.boolean().optional().describe("The deal's main contact"),
+        })).max(30).optional(),
+        implicate_pain: z.object({
+          consequence_of_inaction: z.string().max(4000).optional(),
+          six_month_impact: z.string().max(4000).optional(),
+          twelve_month_impact: z.string().max(4000).optional(),
+          financial_impact: z.string().max(4000).optional(),
+          strategic_impact: z.string().max(4000).optional(),
+          urgency: z.number().int().min(0).max(5).optional(),
+        }).optional(),
+        criterion_notes: z.object(Object.fromEntries(CRITERIA.map((k) => [k, z.string().max(4000).optional()]))).optional()
+          .describe("Free-text notes per MEDDPICC criterion: M, E, DC, DP, PP, I, C, CO"),
+        paper_process: z.number().int().min(0).max(5).optional(),
+        competition: z.number().int().min(0).max(5).optional(),
+        company_fields: z.array(z.object({ label: z.string().min(1).max(100), value: z.string().max(4000) })).max(30).optional(),
+        notes: z.array(z.object({
+          content: z.string().min(1).max(4000),
+          type: z.enum(NOTE_TYPES).optional(),
+          tags: z.array(z.enum(NOTE_TAGS)).optional(),
+        })).max(10).optional(),
+        deal_review: z.object({ main_blocker: z.string().max(4000).optional(), next_best_move: z.string().max(4000).optional() }).optional(),
+        next_step: z.object({
+          title: z.string().min(1).max(300),
+          type: z.enum(ACTIVITY_TYPES).optional(),
+          due_date: z.string().optional().describe("YYYY-MM-DD"),
+          description: z.string().max(4000).optional(),
+        }).optional(),
+        reason: z.string().min(10).max(2000).describe("Why, with evidence from the source"),
+        source_ref: z.string().max(300).optional().describe("Where this came from, e.g. email subject and date"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (input) =>
+      guarded(async () => {
+        const c = await db();
+        const uid = await agentUserId(c);
+        const { deal_id, reason, source_ref } = input;
+        const { data: deal, error } = await c.from("deals").select(DEAL_CHANGE_COLUMNS + ", " + DETAIL_COLUMNS.join(", ")).eq("id", deal_id).maybeSingle();
+        if (error) throw error;
+        if (!deal) return fail("Deal not found or not visible to the agent user.");
+        const { patch, before, after, summary } = buildDetailsPatch(deal, input, { newId: randomUUID, now: new Date().toISOString() });
+        const nextStep = input.next_step ? buildNextStep(input.next_step) : null;
+        const changed = Object.keys(patch).length > 0;
+        if (!changed && !nextStep) return fail("Nothing to change: the values are already the same.");
+
+        const warnings = [];
+        let executionId = null;
+        if (changed) {
+          const snap = await c.from("deal_snapshots").insert({ user_id: uid, deal_id, label: "Before agent change", deal_data: deal });
+          if (snap.error) warnings.push(`snapshot not saved: ${snap.error.message}`);
+          const { data: upd, error: updErr } = await c.from("deals").update(patch).eq("id", deal_id).select("id");
+          if (updErr) return fail(`DCC refused the change: ${updErr.message}`);
+          if (!upd || upd.length === 0) return fail("DCC refused the change: the agent user's role may not edit this deal (needs manager in the deal's team, or admin).");
+
+          const payload = { changes: Object.keys(patch), reason, source_ref: source_ref || null };
+          const now = new Date().toISOString();
+          const prop = await c.from("agent_proposals").insert({
+            deal_id, organization_id: deal.organization_id, team_id: deal.team_id, owner_user_id: deal.user_id,
+            type: "meddpicc_update", payload, reason, confidence: 1, source: "manual", trigger_ref: "paperclip:auto",
+            status: "executed", executed_at: now, executed_by: uid, execution_result: { summary },
+          }).select("id").single();
+          if (prop.error) warnings.push(`agent_proposals log failed: ${prop.error.message}`);
+          else {
+            const ex = await c.from("agent_executions").insert({
+              proposal_id: prop.data.id, deal_id, organization_id: deal.organization_id, action_type: "field_update",
+              payload, result: { before, after }, executed_by: uid, permission_level: 5, source: "mcp",
+            }).select("id").single();
+            if (ex.error) warnings.push(`agent_executions log failed: ${ex.error.message}`);
+            else executionId = ex.data.id;
+          }
+        }
+
+        let activityId = null;
+        if (nextStep) {
+          const act = await c.from("activities").insert({
+            ...nextStep, deal_id, organization_id: deal.organization_id, team_id: deal.team_id, user_id: uid, owner_id: deal.user_id,
+          }).select("id").single();
+          if (act.error) warnings.push(`next step not saved: ${act.error.message}`);
+          else activityId = act.data.id, summary.push(`next step: ${nextStep.title}`);
+        }
+
+        const log = await c.from("activity_log").insert({
+          deal_id, user_id: uid, action_type: "agent_update",
+          description: ["Agentti" + (source_ref ? ` (${source_ref})` : ""), summary.join(", "), `Peruste: ${reason}`].join(" · "),
+          metadata: { before, after, execution_id: executionId, activity_id: activityId, source_ref: source_ref || null },
+        });
+        if (log.error) warnings.push(`deal history log failed: ${log.error.message}`);
+        return ok({ applied: changed, summary, executionId, activityId, warnings });
+      }),
+  );
+
+  server.registerTool(
     "dcc_revert_change",
     {
       title: "Undo a direct change",
-      description: "Restore the before values of an earlier dcc_apply_change (by its executionId) and log the revert.",
+      description: "Restore the before values of an earlier dcc_apply_change or dcc_update_details (by its executionId) and log the revert.",
       inputSchema: { execution_id: z.string().uuid(), reason: z.string().min(5).max(2000) },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },

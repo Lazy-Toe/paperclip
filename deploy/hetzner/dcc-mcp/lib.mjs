@@ -146,7 +146,7 @@ export function buildDealPatch(deal, changes) {
 export function revertPatch(result) {
   const before = result && typeof result === "object" ? result.before : null;
   if (!before || typeof before !== "object" || !Object.keys(before).length) throw new Error("Execution has no before values to restore");
-  const allowed = ["meddic", "stage", "close_date", "deal_value", "arr"];
+  const allowed = ["meddic", "stage", "close_date", "deal_value", "arr", "stakeholders", "meddpicc_extensions", "company_profile", "notes", "deal_review"];
   const patch = {};
   for (const k of Object.keys(before)) if (allowed.includes(k)) patch[k] = before[k];
   return patch;
@@ -195,6 +195,145 @@ export function buildNewDeal(input, stages = DEFAULT_STAGES) {
       m[k] = v;
     }
     row.meddic = m;
+  }
+  return row;
+}
+
+// ---- Case details (stakeholders, MEDDPICC texts, company profile, notes, review) ----
+
+export const STAKEHOLDER_ROLES = ["champion", "economic_buyer", "technical_buyer", "blocker", "influencer", "legal_procurement"];
+export const ATTITUDES = ["strong_supporter", "supporter", "neutral", "skeptic", "opponent"];
+export const NOTE_TYPES = ["meeting", "call", "stakeholder", "coaching", "gut_feel"];
+export const NOTE_TAGS = ["discovery", "risk", "next_step", "objection", "champion", "pricing", "procurement"];
+export const CRITERIA = ["M", "E", "DC", "DP", "PP", "I", "C", "CO"];
+const PAIN_KEYS = { consequence_of_inaction: "consequenceOfInaction", six_month_impact: "sixMonthImpact", twelve_month_impact: "twelveMonthImpact", financial_impact: "financialImpact", strategic_impact: "strategicImpact" };
+export const DETAIL_COLUMNS = ["stakeholders", "meddpicc_extensions", "company_profile", "notes", "deal_review"];
+
+function text(v, max = 4000) {
+  return String(v ?? "").trim().slice(0, max);
+}
+function score(v, name, min = 0, max = 5) {
+  if (!Number.isInteger(v) || v < min || v > max) throw new Error(`${name} must be an integer ${min}-${max}`);
+  return v;
+}
+function pick(list, v, name) {
+  if (!list.includes(v)) throw new Error(`${name} must be one of: ${list.join(", ")}`);
+  return v;
+}
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Merges case details into a deal's JSON columns in DCC's own shapes (src/lib/types.ts).
+// Stakeholders and company fields merge by name/label (case-insensitive); notes are appended.
+// Returns only the columns that change, with their full before values for revert.
+export function buildDetailsPatch(deal, d, { newId, now }) {
+  const patch = {};
+  const summary = [];
+  const x = d || {};
+
+  if (x.stakeholders && x.stakeholders.length) {
+    const list = Array.isArray(deal.stakeholders) ? deal.stakeholders.map((s) => ({ ...s })) : [];
+    for (const s of x.stakeholders) {
+      const name = text(s.name, 200);
+      if (!name) throw new Error("stakeholder name is required");
+      let cur = list.find((p) => String(p.name || "").trim().toLowerCase() === name.toLowerCase());
+      const isNew = !cur;
+      if (isNew) {
+        cur = { id: newId(), name, title: "", roleInDeal: "influencer", influenceLevel: 3, attitude: "neutral", businessPriority: "", keyConcern: "", relationshipStrength: 3, actionNeeded: "" };
+        list.push(cur);
+      }
+      if (s.title !== undefined) cur.title = text(s.title, 200);
+      if (s.role !== undefined) cur.roleInDeal = pick(STAKEHOLDER_ROLES, s.role, "stakeholder role");
+      if (s.influence !== undefined) cur.influenceLevel = score(s.influence, "influence", 1, 5);
+      if (s.attitude !== undefined) cur.attitude = pick(ATTITUDES, s.attitude, "attitude");
+      if (s.relationship !== undefined) cur.relationshipStrength = score(s.relationship, "relationship", 1, 5);
+      if (s.business_priority !== undefined) cur.businessPriority = text(s.business_priority, 1000);
+      if (s.key_concern !== undefined) cur.keyConcern = text(s.key_concern, 1000);
+      if (s.action_needed !== undefined) cur.actionNeeded = text(s.action_needed, 1000);
+      if (s.phone !== undefined) cur.phone = text(s.phone, 50);
+      if (s.email !== undefined) cur.email = text(s.email, 200);
+      if (s.primary === true) for (const p of list) p.isPrimary = p === cur;
+      summary.push(`${isNew ? "uusi stakeholder" : "stakeholder"} ${name}`);
+    }
+    if (!same(list, deal.stakeholders)) patch.stakeholders = list;
+  }
+
+  const hasExt = x.implicate_pain || x.criterion_notes || x.paper_process !== undefined || x.competition !== undefined;
+  if (hasExt) {
+    const cur = deal.meddpicc_extensions && typeof deal.meddpicc_extensions === "object" ? deal.meddpicc_extensions : {};
+    const ext = {
+      PP: 0, CO: 0, ...cur,
+      implicatePain: { consequenceOfInaction: "", sixMonthImpact: "", twelveMonthImpact: "", financialImpact: "", strategicImpact: "", urgencyScore: 0, ...(cur.implicatePain || {}) },
+      criterionNotes: { ...(cur.criterionNotes || {}) },
+    };
+    if (x.paper_process !== undefined) ext.PP = score(x.paper_process, "paper_process"), summary.push(`PP ${ext.PP}`);
+    if (x.competition !== undefined) ext.CO = score(x.competition, "competition"), summary.push(`CO ${ext.CO}`);
+    if (x.implicate_pain) {
+      for (const [k, v] of Object.entries(x.implicate_pain)) {
+        if (v === undefined) continue;
+        if (k === "urgency") ext.implicatePain.urgencyScore = score(v, "urgency");
+        else if (PAIN_KEYS[k]) ext.implicatePain[PAIN_KEYS[k]] = text(v);
+        else throw new Error(`Unknown implicate_pain field ${k}`);
+      }
+      summary.push("Implicate Pain");
+    }
+    if (x.criterion_notes) {
+      for (const [k, v] of Object.entries(x.criterion_notes)) {
+        if (v === undefined) continue;
+        pick(CRITERIA, k, "criterion");
+        ext.criterionNotes[k] = text(v);
+      }
+      summary.push(`kriteerien muistiinpanot ${Object.keys(x.criterion_notes).join(", ")}`);
+    }
+    if (!same(ext, deal.meddpicc_extensions)) patch.meddpicc_extensions = ext;
+  }
+
+  if (x.company_fields && x.company_fields.length) {
+    const fields = (deal.company_profile && Array.isArray(deal.company_profile.fields) ? deal.company_profile.fields : []).map((f) => ({ ...f }));
+    for (const f of x.company_fields) {
+      const label = text(f.label, 100);
+      if (!label) throw new Error("company field label is required");
+      const cur = fields.find((p) => String(p.label || "").trim().toLowerCase() === label.toLowerCase());
+      if (cur) cur.value = text(f.value);
+      else fields.push({ id: newId(), label, value: text(f.value) });
+    }
+    const profile = { ...(deal.company_profile || {}), fields };
+    if (!same(profile, deal.company_profile)) patch.company_profile = profile, summary.push(`yritysprofiili ${x.company_fields.map((f) => f.label).join(", ")}`);
+  }
+
+  if (x.notes && x.notes.length) {
+    const notes = Array.isArray(deal.notes) ? [...deal.notes] : [];
+    for (const n of x.notes) {
+      const content = text(n.content);
+      if (!content) throw new Error("note content is required");
+      notes.push({ id: newId(), type: pick(NOTE_TYPES, n.type ?? "meeting", "note type"), content, tags: (n.tags || []).map((t) => pick(NOTE_TAGS, t, "note tag")), createdAt: now });
+    }
+    patch.notes = notes;
+    summary.push(`${x.notes.length} muistiinpano${x.notes.length > 1 ? "a" : ""}`);
+  }
+
+  if (x.deal_review) {
+    const cur = deal.deal_review && typeof deal.deal_review === "object" ? deal.deal_review : {};
+    const review = { mainBlocker: "", nextBestMove: "", recommendation: null, ...cur };
+    if (x.deal_review.main_blocker !== undefined) review.mainBlocker = text(x.deal_review.main_blocker);
+    if (x.deal_review.next_best_move !== undefined) review.nextBestMove = text(x.deal_review.next_best_move);
+    if (!same(review, deal.deal_review)) patch.deal_review = review, summary.push("deal review");
+  }
+
+  const before = {};
+  for (const k of Object.keys(patch)) before[k] = deal[k] ?? null;
+  return { patch, before, after: patch, summary };
+}
+
+export const ACTIVITY_TYPES = ["call", "meeting", "email", "task", "follow_up", "demo", "proposal", "contract_review", "other"];
+
+// Row for the deal's next step (DCC shows the earliest open activity as "Next step").
+export function buildNextStep(n) {
+  const title = text(n && n.title, 300);
+  if (!title) throw new Error("next_step title is required");
+  const row = { title, type: pick(ACTIVITY_TYPES, n.type ?? "task", "next_step type"), description: text(n.description), status: "planned" };
+  if (n.due_date !== undefined) {
+    if (!DATE_RE.test(n.due_date) || Number.isNaN(Date.parse(n.due_date))) throw new Error("next_step due_date must be YYYY-MM-DD");
+    row.due_date = n.due_date;
   }
   return row;
 }

@@ -56,6 +56,15 @@ test("buildDealPatch rejects bad input", () => {
   assert.deepEqual(buildDealPatch(deal, { stage: "A" }).patch, {});
 });
 
+test("buildDealPatch: stage must be in the organization's list and keeps its exact spelling", () => {
+  const stages = stageNames([{ name: "In 6M ", order: 0 }, { name: "Proposal 25", order: 1 }]);
+  const deal = { meddic: {}, stage: "Prospecting" };
+  assert.equal(buildDealPatch(deal, { stage: "in 6m" }, stages).patch.stage, "In 6M ");
+  assert.equal(buildNewDeal({ account_name: "A" }, stages).stage, "In 6M ");
+  assert.throws(() => buildDealPatch(deal, { stage: "Proposal" }, stages), /In 6M .*Proposal 25/);
+  assert.deepEqual(buildDealPatch(deal, { stage: "Prospecting" }, stages).patch, {});
+});
+
 test("revertPatch restores before values only for allowed fields", () => {
   assert.deepEqual(revertPatch({ before: { stage: "A", close_date: "2026-01-01", user_id: "x" } }), { stage: "A", close_date: "2026-01-01" });
   assert.throws(() => revertPatch({ before: {} }));

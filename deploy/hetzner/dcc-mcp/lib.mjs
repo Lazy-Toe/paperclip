@@ -100,7 +100,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // Build the deals-table patch and a before/after diff from requested changes.
 // Only these fields can change: MEDDIC scores, stage, close_date, deal_value, arr.
 // Returns { patch, before, after, summary } or throws on invalid input.
-export function buildDealPatch(deal, changes) {
+// stages is the organization's list; it is needed only when the stage changes.
+export function buildDealPatch(deal, changes, stages = DEFAULT_STAGES) {
   const patch = {};
   const before = {};
   const after = {};
@@ -124,9 +125,8 @@ export function buildDealPatch(deal, changes) {
       after.meddic = next;
     }
   }
-  if (c.stage !== undefined) {
-    const s = String(c.stage).trim();
-    if (!s || s.length > 100) throw new Error("stage must be 1-100 characters");
+  if (c.stage !== undefined && c.stage !== deal.stage) {
+    const s = matchStage(c.stage, stages);
     if (s !== deal.stage) Object.assign(patch, { stage: s }), (before.stage = deal.stage), (after.stage = s), summary.push(`vaihe ${deal.stage}→${s}`);
   }
   if (c.close_date !== undefined) {
@@ -160,8 +160,17 @@ export function stageNames(pipelineStages) {
   const names = [...pipelineStages]
     .filter((s) => s && typeof s.name === "string" && s.name.trim())
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .map((s) => s.name.trim());
+    .map((s) => s.name);
   return names.length ? names : DEFAULT_STAGES;
+}
+
+// The organization's own spelling of a stage. DCC compares stage names exactly, so a
+// deal must get the name as it is in the list, or its Stage field shows empty.
+export function matchStage(input, stages) {
+  const want = String(input).trim().toLowerCase();
+  const stage = stages.find((s) => s.trim().toLowerCase() === want);
+  if (!stage) throw new Error(`stage must be one of: ${stages.join(", ")}`);
+  return stage;
 }
 
 // Row for a new deal. Organization, team and technical owner are set by DCC's
@@ -172,9 +181,7 @@ export function buildNewDeal(input, stages = DEFAULT_STAGES) {
   if (!name || name.length > 200) throw new Error("account_name must be 1-200 characters");
   let stage = stages[0];
   if (i.stage !== undefined && String(i.stage).trim()) {
-    const want = String(i.stage).trim().toLowerCase();
-    stage = stages.find((s) => s.toLowerCase() === want);
-    if (!stage) throw new Error(`stage must be one of: ${stages.join(", ")}`);
+    stage = matchStage(i.stage, stages);
   }
   const row = { account_name: name, stage, deal_owner: String(i.owner ?? "").trim().slice(0, 200) };
   if (i.close_date !== undefined) {

@@ -77,6 +77,14 @@ async function agentUserId(c) {
   return data.session.user.id;
 }
 
+// The agent user sees only its own organization. A failed read must not fall back to
+// DCC's default stages: the deal would get a stage the organization does not have.
+async function orgStages(c) {
+  const { data, error } = await c.from("organizations").select("pipeline_stages").limit(1).maybeSingle();
+  if (error) throw error;
+  return stageNames(data && data.pipeline_stages);
+}
+
 const DEAL_CHANGE_COLUMNS = "id, account_name, user_id, organization_id, team_id, stage, close_date, deal_value, arr, meddic";
 
 async function guarded(fn) {
@@ -259,7 +267,7 @@ function buildServer() {
         changes: z
           .object({
             meddic: z.object(Object.fromEntries(MEDDIC_KEYS.map((k) => [k, z.number().int().min(0).max(5).optional()]))).optional(),
-            stage: z.string().optional(),
+            stage: z.string().optional().describe("One of the organization's pipeline stages"),
             close_date: z.string().optional(),
             deal_value: z.number().optional(),
             arr: z.number().optional(),
@@ -279,7 +287,8 @@ function buildServer() {
         if (error) throw error;
         if (!deal) return fail("Deal not found or not visible to the agent user.");
         const meddic = changes.meddic ? Object.fromEntries(Object.entries(changes.meddic).filter(([, v]) => v !== undefined)) : undefined;
-        const { patch, before, after, summary } = buildDealPatch(deal, { ...changes, meddic });
+        const stages = changes.stage === undefined ? undefined : await orgStages(c);
+        const { patch, before, after, summary } = buildDealPatch(deal, { ...changes, meddic }, stages);
         const changed = Object.keys(patch).length > 0;
         if (!changed && !note) return fail("Nothing to change: the values are already the same and no note was given.");
 
@@ -371,8 +380,7 @@ function buildServer() {
       guarded(async () => {
         const c = await db();
         const uid = await agentUserId(c);
-        const org = await c.from("organizations").select("pipeline_stages").limit(1).maybeSingle();
-        const row = buildNewDeal(input, stageNames(org.data && org.data.pipeline_stages));
+        const row = buildNewDeal(input, await orgStages(c));
         if (!input.allow_duplicate) {
           const dup = await c.from("deals").select("id, account_name").eq("archived", false).ilike("account_name", row.account_name).limit(1);
           if (dup.error) throw dup.error;
